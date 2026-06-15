@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <title>Trò Chơi Đố Số</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f0f8ff;
+            text-align: center;
+            padding: 50px;
+        }
+        h1 {
+            color: #004080;
+        }
+        input[type="number"] {
+            padding: 10px;
+            font-size: 16px;
+            width: 150px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            margin-left: 10px;
+        }
+        .result {
+            margin-top: 20px;
+            font-size: 18px;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎮 Trò Chơi Đố Số</h1>
+    <p>Bạn có 5 lần đoán để tìm số từ 1 đến 100.</p>
+    <div>
+        <input type="number" id="guessInput" min="1" max="100" />
+        <button onclick="checkGuess()">Đoán</button>
+    </div>
+    <div class="result" id="result"></div>
+
+    <script>
+        let secretNumber = Math.floor(Math.random() * 100) + 1;
+        let attempts = 5;
+
+        function checkGuess() {
+            const guess = parseInt(document.getElementById("guessInput").value);
+            const resultDiv = document.getElementById("result");
+            const remainingAttempts = attempts - 1;
+
+            if (isNaN(guess) || guess < 1 || guess > 100) {
+                resultDiv.textContent = "⚠️ Vui lòng nhập số từ 1 đến 100.";
+                return;
+            }
+
+            if (guess === secretNumber) {
+                resultDiv.textContent = "🎉 Chúc mừng! Bạn đã đoán đúng!";
+                document.querySelector("button").disabled = true;
+                return;
+            } else if (guess < secretNumber) {
+                resultDiv.textContent = "❌ Số bạn đoán nhỏ hơn. Hãy thử lớn hơn!";
+            } else {
+                resultDiv.textContent = "❌ Số bạn đoán lớn hơn. Hãy thử nhỏ hơn!";
+            }
+
+            attempts--;
+            if (attempts === 0) {
+                resultDiv.innerHTML = `<p>🥺 Tiếc quá! Số đúng là <strong>${secretNumber}</strong>.</p>`;
+                document.querySelector("button").disabled = true;
+            } else {
+                resultDiv.innerHTML += `<p>✅ Lần đoán còn lại: ${attempts}</p>`;
+            }
+        }
+    </script>
+</body>
+</html>

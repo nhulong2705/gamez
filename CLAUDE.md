@@ -4,181 +4,213 @@ This file gives Claude Code (claude.ai/code) the context it needs to work in thi
 
 ## What this repo is
 
-This repo holds **VPP Minh Kim**, a point-of-sale / shop-management app for a Vietnamese
-stationery shop ("Hộ kinh doanh VPP Minh Kim"). Everything currently lives in a single file:
+**VPP Minh Kim** — a point-of-sale / shop-management app for a Vietnamese stationery shop
+("Hộ kinh doanh VPP Minh Kim"). It's a real deployable product: **Next.js 14 (App Router)** on
+the frontend, **Supabase (Postgres + Auth + Storage)** as the backend, deployable to Vercel.
 
-- `vpp-quan-ly-ban-hang.jsx` — the entire application (~2,985 lines), a self-contained React
-  component tree exported as `export default function App()`.
-- `BAN-GIAO-CLAUDE-CODE.md` — the original Vietnamese handoff document written by Claude
-  (claude.ai) describing what needs to change before this becomes a real, deployable product.
-  **Read it before doing any structural work** — it is the source of truth for the migration
-  plan referenced throughout this file.
+This is the second generation of the app. The first generation was a single-file React
+component (`vpp-quan-ly-ban-hang.jsx`) built to run only inside a Claude.ai "artifact" sandbox,
+using a `window.storage` API that doesn't exist anywhere else. That file, and the Vietnamese
+handoff doc that came with it, are kept for reference under `legacy/` — **do not import from or
+run `legacy/`**, it's dead code. Every screen, component, and business rule from it has been
+ported into `src/` against a real database; `legacy/BAN-GIAO-CLAUDE-CODE.md` is still useful as
+background on *why* certain decisions were made (see its §4 "Việc BẮT BUỘC phải làm lại" — this
+migration is that list, done).
 
-There is no `package.json`, build tooling, test suite, or backend in this repo yet. The app is
-currently a **Claude.ai "artifact"**, not a standalone deployable project — see the next section.
+## Tech stack
 
-## The single most important fact about this codebase
+- **Frontend**: Next.js 14 App Router, plain React (no Tailwind — the original design used
+  hand-written inline `style={{}}` objects with a shared color-token object, and that convention
+  was kept as-is during the port rather than rewritten into a utility-CSS system)
+- **Backend**: Supabase — Postgres for data, Supabase Auth for login, Supabase Storage for
+  product photos
+- **Charts**: `recharts`. **Icons**: `lucide-react`. **Excel import/export**: `xlsx` (SheetJS)
+- **Hosting target**: Vercel (not yet deployed — see "Deploying" below)
 
-`vpp-quan-ly-ban-hang.jsx` was built to run inside the Claude.ai artifact sandbox, which
-provides a global `window.storage.get/set(key, isPublic)` API for persistence. **This API only
-exists inside Claude.ai — it will not run in any real browser, Next.js app, or other
-environment as-is.** All data (`products`, `orders`, `customers`, etc.) is persisted via two
-tiny wrapper functions near the top of the file:
+## First-time setup
 
-```js
-async function loadKey(key) { ... await window.storage.get(key, false) ... }
-async function saveKey(key, value) { ... await window.storage.set(key, JSON.stringify(value), false) ... }
+1. `npm install`
+2. Create a Supabase project (supabase.com), then in its SQL Editor run the entire contents of
+   `supabase/schema.sql` once. It creates every table, all Row Level Security policies, the
+   atomic RPC functions orders/purchasing rely on, and the `product-images` Storage bucket.
+3. Copy `.env.example` to `.env.local` and fill in `NEXT_PUBLIC_SUPABASE_URL` and
+   `NEXT_PUBLIC_SUPABASE_ANON_KEY` from your Supabase project's Settings → API, and
+   `SUPABASE_SERVICE_ROLE_KEY` (same page — keep this one server-only, never expose it to the
+   client, never commit it).
+4. Create the first login: Supabase dashboard → Authentication → Add user (email + password),
+   then in the SQL Editor:
+   ```sql
+   insert into staff (id, name, role) values ('<that user's UUID>', 'Chủ shop', 'admin');
+   ```
+   After that, the admin can create every other staff account from the app's Staff page — no
+   more manual SQL needed.
+5. `npm run dev`, sign in at `/login`.
+
+## Codebase structure
+
 ```
-
-Every "table" is stored as one JSON blob under a single key and loaded wholesale into React
-state on mount (see the `useEffect` in `App()`). There is no real backend, no real auth, and no
-real database — do not treat any of this as production-secure. See §4 of
-`BAN-GIAO-CLAUDE-CODE.md` for the full list of things that must change before real deployment
-(real DB, hashed passwords, server-side auth checks, image upload instead of inline base64,
-etc.).
-
-## Codebase structure (inside `vpp-quan-ly-ban-hang.jsx`)
-
-The file is organized top-to-bottom in this order — use line numbers as a rough map, they will
-drift as the file grows:
-
-1. **Design tokens & constants** (~L1–104): color palette `C`, per-module color map `MOD`,
-   Google Fonts import string `FONTS`, base64 logo `LOGO_DATA_URI`, formatters (`fmtVND`,
-   `fmtDate`), Vietnamese number-to-words (`numberToVietnameseWords`, used for invoices), `uid()`
-   for ID generation.
-2. **Domain helper functions** (~L106–276): pure JS, no React dependency — debt/payment math
-   (`getOrderPaid`, `getOrderDebt`, `getPaymentInfo`, `getCustomerDebt`), purchase-order debt
-   math (`getPOPaid`, `getPODebt`, `getSupplierDebt`), returns/exchange math, bulk-import
-   parsing (`parseProductFile`, `mapImportRow`, Excel via `xlsx`), image resizing
-   (`resizeImageFile`), and seed data generators (`seedProducts`, `seedCustomers`, `seedOrders`,
-   etc.) used only on first run when storage is empty.
-3. **Storage wrappers** (~L278–280): `loadKey` / `saveKey` — **the only place that talks to
-   `window.storage`**. Any port to a real backend replaces these two functions and the
-   `persist*` callbacks that call them (see below), not the component logic.
-4. **UI primitives** (~L282–356): `Badge`, `IconBtn`, `Button`, `Field`, `Modal`, `EmptyState`,
-   `RulerRule`, plus the shared `inputStyle` object. All other screens build on these.
-5. **`App()` shell** (~L361 onward): owns all top-level state (`products`, `customers`,
-   `orders`, `suppliers`, `purchaseOrders`, `promotions`, `staff`, `currentUser`, `bizInfo`),
-   loads everything from storage on mount (seeding if empty), exposes `persistX` callbacks that
-   both `setState` and `saveKey` together, and renders the sidebar nav + the active page based
-   on `tab` state and the logged-in user's `role`.
-6. **Page/feature components**, one function each, roughly in the order they appear in the nav:
-   `LoginScreen`, `Dashboard`, `ProductsPage` (+ `ImportModal`, `ProductForm`), `OrdersPage`
-   (+ `InvoiceModal`, `NewOrderForm`, `ReturnModal`), `CustomersPage` (+ `DebtModal`,
-   `CustomerForm`), `PurchasingPage` (+ `SupplierForm`, `PurchaseOrderForm`,
-   `SupplierDebtModal`), `PromotionsPage` (+ `PromotionForm`), `StorefrontPage` (+
-   `CartSummaryPanel`, the self-checkout "online store" view), `ReportsPage` (+
-   `LedgerS1aModal` — the statutory revenue ledger, see §"Legal/compliance note" below),
-   `StaffPage` (+ `StaffForm`).
-
-There are no external files to navigate to — every component, helper, and style is a top-level
-declaration in this one file. When asked to "find X", `Grep` inside `vpp-quan-ly-ban-hang.jsx`
-rather than assuming a multi-file project layout.
+src/
+  app/
+    layout.jsx              root layout: fonts, globals.css
+    globals.css              base reset, .num (tabular-figure) class, print styles, grid-paper bg
+    login/page.jsx            Supabase Auth sign-in (client component)
+    api/staff/route.js        service-role-only: create/delete a staff login
+    (app)/                    route group for every authenticated screen
+      layout.jsx               server component: loads the caller's `staff` row, renders Sidebar
+      page.jsx                 "/" — Dashboard
+      products/page.jsx
+      orders/page.jsx
+      purchasing/page.jsx      suppliers + purchase orders (admin-only)
+      customers/page.jsx
+      promotions/page.jsx      admin-only
+      reports/page.jsx         admin-only; includes the S1a-HKD ledger
+      staff/page.jsx           admin-only
+      storefront/page.jsx      customer-facing self-checkout, same nav as everything else
+  components/
+    ui/            generic primitives: Badge, Button, IconBtn, Field, Modal, EmptyState, RulerRule
+    layout/        Sidebar, ToastProvider, PageHeader, StatCard, StatusBadge, ChannelBadge, PaymentBadge
+    dashboard/, products/, orders/, customers/, purchasing/, promotions/, storefront/, reports/, staff/
+                    one folder per module, mirroring the routes above — each page component fetches
+                    its own data on mount rather than receiving it via props from a single app-wide store
+  lib/
+    supabase/client.js         browser Supabase client
+    supabase/server.js         Server Component / Route Handler Supabase client (cookie-based session)
+    supabase/admin.js          service-role client — import ONLY from src/app/api/** (server-only)
+    supabase/middleware.js     session refresh + redirect-to-/login, called by src/middleware.js
+    design-tokens.js           C (color palette), MOD (per-module colors), panelStyle, inputStyle
+    format.js                  fmtVND, fmtDate, numberToVietnameseWords, uid, todayISO, daysAgo, isSameDay
+    debt.js                    getOrderPaid/getOrderDebt/getPaymentInfo/getCustomerDebt and the
+                                purchase-order equivalents — the single source of truth for money math
+    import.js                  bulk product import parsing (xlsx) + template download
+    image.js                   client-side image resize before Storage upload
+    data/*.js                  one file per table: all Supabase reads/writes live here, nowhere else
+supabase/
+  schema.sql        the entire DB schema, RLS policies, and RPC functions — the source of truth
+                     for the data model; re-run it (it's idempotent) after pulling schema changes
+legacy/              first-generation single-file artifact + its handoff doc — reference only
+```
 
 ## Data model
 
-Each top-level state array corresponds to one conceptual "table," currently flattened into one
-JSON blob per `window.storage` key:
+One table per module, matching `src/lib/data/*.js` one-to-one. Full definitions, RLS policies,
+and RPC functions are in `supabase/schema.sql` — treat that file as the source of truth and keep
+it and the `lib/data/*.js` layer in sync whenever either changes.
 
-| State / storage key | Nested arrays inside each record | Notes |
+| Table(s) | `lib/data/` file | Notes |
 |---|---|---|
-| `products` | — | `image` field is inline base64 (see §4 of the handoff doc — must move to object storage before production) |
-| `customers` | — | |
-| `orders` | `items[]`, `payments[]`, `returns[]` | `status`: `Đang xử lý` \| `Hoàn thành` \| `Đã hủy`; `channel`: `Tại quầy` \| `Website online` |
-| `suppliers` | — | |
-| `purchaseOrders` | `items[]`, `payments[]` | inbound stock, mirrors `orders` but for purchasing |
-| `promotions` | — | `type`: `percent` \| `fixed` |
-| `staff` | — | `pin` is a **plaintext 4-digit PIN**, not a real password — see security note below |
-| `bizInfo` | — | shop name/address/tax code, used on invoices and the S1a-HKD ledger |
+| `products` | `products.js` | `image_url` → uploaded to the `product-images` Storage bucket, not inline base64 |
+| `customers` | `customers.js` | |
+| `suppliers` | `suppliers.js` | admin-only (RLS) |
+| `promotions` | `promotions.js` | any staff can read (to validate a code at checkout); only admins write |
+| `staff` | `staff.js` + `app/api/staff/route.js` | `id` = the matching `auth.users.id`; creating/deleting a login needs the service-role key, so it goes through the API route, never the browser client |
+| `business_settings` | `bizInfo.js` | singleton row (`id = 1`); read by all staff, written by admins |
+| `orders`, `order_items`, `order_payments`, `order_returns` | `orders.js` | multi-table writes (create an order, record a return/exchange) go through the `create_order` / `process_order_return` Postgres RPC functions so stock + totals can never end up half-updated |
+| `purchase_orders`, `po_items`, `po_payments` | `purchaseOrders.js` | same RPC pattern via `create_purchase_order` |
 
-Debt, payment, and returns math is centralized in the pure helper functions listed above —
-**always reuse these instead of recomputing totals inline**, and if you port this app to a real
-backend, port these functions near-verbatim (they're already framework-agnostic).
+`lib/debt.js`'s functions (`getOrderPaid`, `getOrderDebt`, `getPaymentInfo`, `getCustomerDebt`,
+`getPOPaid`, `getPODebt`, `getPOPaymentInfo`, `getSupplierDebt`, `getOrderReturnedAmount`) are
+pure and framework-agnostic — **always reuse these instead of recomputing totals inline**, same
+rule as the original artifact.
 
-## Security & auth — read before touching `LoginScreen` or `StaffPage`
+## Auth & authorization
 
-`LoginScreen` authenticates by matching a staff member's name + 4-digit PIN against the
-plaintext `staff` array. This is **not real authentication** — it's a role-switcher for a
-single shared device (Chủ shop / admin vs. Nhân viên / staff). Do not present it as secure, do
-not add features on the assumption that it is secure, and do not store anything sensitive
-behind it. Role-based UI hiding (`navItems.filter(...roles.includes(currentUser.role))`) is the
-only access control — there is no server, so nothing actually prevents a user from reaching
-admin-only data. Real auth (hashed passwords, server-side authorization) is required before any
-real deployment; see `BAN-GIAO-CLAUDE-CODE.md` §4.
+Real Supabase Auth (email + password), replacing the original artifact's plaintext 4-digit PIN
+screen. Two layers, both required — neither one alone is enough:
 
-## Legal/compliance note on `ReportsPage` / `LedgerS1aModal`
+1. **`src/middleware.js`** (`lib/supabase/middleware.js`) refreshes the session on every request
+   and redirects signed-out visitors to `/login`. This only knows "is there a valid session," not
+   the user's role.
+2. **`src/app/(app)/layout.jsx`** loads the caller's `staff` row (name + role) server-side and
+   refuses to render the app if it's missing. This is what decides which nav items and pages a
+   given user sees — but it is a UX convenience, **not** the actual security boundary.
 
-The "Sổ doanh thu Mẫu số S1a-HKD" report is formatted to match the layout required by Circular
-152/2025/TT-BTC for household businesses, but it is a self-generated convenience export, **not**
-tax software approved by Vietnam's tax authority. If a user says they'll use this for actual tax
-filing, flag that they should have an accountant/lawyer review it, and that other statutory
-ledgers (e.g. S2d-HKD) may be needed depending on the business's tax regime. Don't quietly
-"improve" this ledger's numbers or layout without understanding the regulatory context.
+The real security boundary is **Row Level Security in `supabase/schema.sql`**. Every table
+requires `is_staff()` (any logged-in staff row) at minimum; `suppliers`, `purchase_orders` and
+their children, and writes to `promotions`/`staff`/`business_settings` additionally require
+`is_admin()`. This matters because Supabase's anon key is public by design — client-side role
+checks (nav filtering, page gating) are there so the UI makes sense, but a determined user could
+call the Supabase REST API directly, and RLS is what actually stops them. **When adding a new
+table or a new admin-only feature, add the RLS policy in the same change — don't rely on hiding
+a button.**
 
-## Conventions used throughout the file
+Creating or deleting a staff login needs `auth.admin.*` calls, which need the service-role key.
+That key lives only in `SUPABASE_SERVICE_ROLE_KEY` (server env, never `NEXT_PUBLIC_`) and is only
+ever read in `src/app/api/staff/route.js`, which itself re-checks the caller is an admin before
+doing anything (defense in depth on top of RLS, since this route bypasses RLS entirely via the
+service-role client).
 
-- **Language**: all UI copy, comments, and status/enum string values (`"Hoàn thành"`, `"Đã hủy"`,
-  `"Tại quầy"`, etc.) are in Vietnamese. Match this when adding features — don't introduce
-  English strings into the UI, and match exact existing string values when adding new
-  status/enum options since they're compared by string equality throughout.
-- **Styling**: plain inline `style={{ ... }}` objects everywhere, no CSS modules, no Tailwind, no
-  styled-components. Colors always come from the `C` token object (and per-module colors from
-  `MOD`) — don't hardcode new hex values inline.
-- **Icons**: `lucide-react`. **Charts**: `recharts`. **Excel import/export**: `xlsx`
-  (`SheetJS`). These are the only external UI dependencies the file assumes.
-- **Currency/date formatting**: always use `fmtVND` / `fmtDate`, never format inline.
-- **IDs**: generated client-side via `uid()` (timestamp + random base36) — there is no
-  server-assigned ID scheme yet.
-- **State updates**: components never call `setProducts`/`setOrders`/etc. directly except inside
-  `App()`. Child pages receive both the current array and a `persist*` callback as props (e.g.
-  `ProductsPage({ products, persist, showToast })`) and call `persist(newArray)` to update +
-  save in one step. Keep this pattern for new features rather than adding direct storage calls
-  in child components.
-- **Feedback**: transient UI feedback goes through `showToast(msg, tone)` (tone: `mint` success /
-  `coral` error / `gold` warning), not `alert()`/`confirm()`.
-- **Numbers formatting for monetary/tabular values**: wrapped in `className="num"` (uses IBM
-  Plex Mono, tabular figures) — apply this class to any new money/quantity display.
+## Conventions
+
+- **Language**: all UI copy and status/enum string values (`"Hoàn thành"`, `"Đã hủy"`,
+  `"Tại quầy"`, `"percent"`/`"fixed"`, etc.) are in Vietnamese and are compared by string equality
+  throughout the codebase — match existing values exactly when adding new ones, and keep new UI
+  copy in Vietnamese.
+- **Styling**: inline `style={{ ... }}` objects, always built from `C` (color palette) and `MOD`
+  (per-module accent colors) in `lib/design-tokens.js` — don't hardcode new hex values, and don't
+  introduce Tailwind or CSS modules into one part of the app while the rest stays inline-styled.
+- **Data access**: components never call `supabase.from(...)` directly — always go through
+  `lib/data/*.js`. If a new mutation touches more than one table (or needs to be atomic with a
+  stock change), add a Postgres function to `supabase/schema.sql` and call it via
+  `supabase.rpc(...)` from the relevant `lib/data/*.js` file, following `create_order` /
+  `process_order_return` / `create_purchase_order` as examples — don't do multi-step
+  read-modify-write from the client for anything money- or stock-related.
+- **Page shape**: each `app/(app)/<module>/page.jsx` is a thin wrapper that renders one
+  `components/<module>/<Module>Page.jsx` client component, which fetches its own data in a
+  `useEffect` on mount and re-fetches (or optimistically patches local state) after mutations.
+  Keep new modules consistent with this pattern rather than lifting shared state into a
+  context/store.
+- **Feedback**: transient UI feedback goes through `useToast()` (from
+  `components/layout/ToastProvider`) → `showToast(msg, tone)` (`tone`: `"mint"` success / `"coral"`
+  error / `"gold"` warning), never `alert()`/`confirm()`.
+- **Money/quantity formatting**: always `fmtVND`/`fmtDate` from `lib/format.js`, and wrap the
+  rendered value in `className="num"` (IBM Plex Mono, tabular figures) — never format inline.
+- **IDs**: Postgres `gen_random_uuid()` server-side now, not the old client-generated `uid()`
+  (`lib/format.js` still exports `uid()` for any leftover non-persisted, purely-local list keys,
+  but it should not be used for anything written to the database).
+
+## Legal/compliance note on the S1a-HKD ledger
+
+`components/reports/LedgerS1aModal.jsx` formats revenue data to match the layout required by
+Circular 152/2025/TT-BTC for household businesses, but it's a self-generated convenience export,
+**not** tax software approved by Vietnam's tax authority. If a user says they'll use this for
+actual tax filing, flag that they should have an accountant/lawyer review it, and that other
+statutory ledgers (e.g. S2d-HKD) may be needed depending on the business's tax regime. Don't
+quietly "improve" this ledger's numbers or layout without understanding the regulatory context.
 
 ## Development workflow
 
-There is currently **no build system in this repo** — no `package.json`, no bundler config, no
-test runner. To iterate on the JSX locally you'll need to scaffold one; there isn't an existing
-convention to preserve. If the user asks you to make the app runnable outside Claude.ai, the
-recommended path is already specified in `BAN-GIAO-CLAUDE-CODE.md` §6:
+- `npm run dev` — dev server. `npm run build` — production build (also runs type/lint checks via
+  Next's build step). `npm run lint` — ESLint only (`next/core-web-vitals` config in
+  `.eslintrc.json`).
+- No test suite exists yet. Validate changes by running the dev server and exercising the
+  affected flow — most business logic (debt math, RPC calls) is straightforward enough to
+  eyeball, but anything touching `create_order`/`process_order_return`/`create_purchase_order`
+  should be checked against a real Supabase project, since those are the places stock and totals
+  can drift out of sync if the SQL and the client-side item mapping disagree.
+- After changing `supabase/schema.sql`, re-run the whole file against your dev Supabase project
+  (it's written to be idempotent — `create table if not exists`, `create or replace function`,
+  `drop policy if exists` + recreate) rather than hand-writing a migration diff.
+- If you add a new "module" (new top-level table/feature), mirror an existing one end-to-end:
+  a table + RLS policy in `supabase/schema.sql`, a `lib/data/<module>.js` CRUD file, a
+  `components/<module>/<Module>Page.jsx`, and an `app/(app)/<module>/page.jsx` wrapper. Add it to
+  `NAV_ITEMS` in `components/layout/Sidebar.jsx` with the correct `roles` array.
 
-- **Frontend**: Next.js (App Router) + Tailwind CSS, splitting the current monolith into
-  `/components` and `/app/(routes)` — but keep JSX structure, colors, and business logic intact
-  during the split, don't rewrite behavior while refactoring.
-- **Backend/DB**: Supabase (Postgres + Auth + Storage) — replaces `window.storage`,
-  `LoginScreen`'s PIN check, and inline base64 images respectively.
-- **Hosting**: Vercel.
+## Deploying
 
-Do not start this migration unprompted — confirm with the user first, since it's a large,
-mostly-mechanical restructuring rather than a small fix, and the single-file version may still
-be actively edited as a Claude.ai artifact in parallel.
-
-### When making changes to `vpp-quan-ly-ban-hang.jsx` as-is
-
-- There's no linter or test suite to run — validate changes by reading the affected component
-  function carefully and checking prop names/shapes match how the parent calls it (`App()` wires
-  every page's props by hand, so a renamed prop breaks silently at runtime, not at compile time).
-- Preserve the `persist*` + `showToast` prop-passing convention (see above) for any new page or
-  modal.
-- If you add a new "table" (new top-level state), follow the existing pattern: add state in
-  `App()`, add a seed function following `seedX()` naming, load/save it via `loadKey`/`saveKey`
-  in the mount `useEffect`, and add a `persistX` callback — mirror an existing one (e.g.
-  `persistPromotions`) rather than inventing a new pattern.
-- Because `window.storage` doesn't exist outside Claude.ai artifacts, any change you make here
-  can only be verified by the user re-running it inside Claude.ai (or by you completing the
-  Next.js/Supabase migration first). Say so explicitly rather than claiming a change "works" if
-  you haven't been able to run it.
+Not yet deployed. To ship it: push to GitHub, import the repo in Vercel, set the three
+`NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` env
+vars in the Vercel project settings (same values as `.env.local`), deploy. No other
+infrastructure is needed — Supabase is already fully managed.
 
 ## Non-goals / do not do without asking
 
-- Don't silently start the Next.js/Supabase migration — it's a big, disruptive change (see
-  workflow section above).
-- Don't add a "real" auth system, payment processing, or any backend without the user
-  explicitly asking — this is currently a single-file prototype and the user may want to keep
-  it that way for a while.
-- Don't treat the S1a-HKD ledger's numbers as authoritative for actual tax filing (see
-  compliance note above).
+- Don't add Realtime multi-device sync, Excel/PDF report export beyond the S1a-HKD ledger,
+  loyalty points, or end-of-day cash reconciliation — these were explicitly deferred in the
+  original migration plan (`legacy/BAN-GIAO-CLAUDE-CODE.md` §5) and haven't been requested since.
+- Don't treat the S1a-HKD ledger's numbers as authoritative for actual tax filing (see compliance
+  note above).
+- Don't add a second styling system (Tailwind, CSS modules, styled-components) alongside the
+  existing inline-style convention without discussing it first — it would make the codebase
+  inconsistent module-by-module.
+- Don't modify anything under `legacy/` as if it were live code — it isn't imported by anything
+  and only exists for historical reference.
